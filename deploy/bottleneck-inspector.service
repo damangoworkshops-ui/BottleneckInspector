@@ -1,0 +1,15 @@
+[Unit]
+Description=Bottleneck Inspector — Linux Kernel & App Telemetry Daemon
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__
+ExecStart=__REPO_DIR__/.venv/bin/inspector serve --host 127.0.0.1 --port 8490
+Restart=on-failure
+RestartSec=3
+Nice=-5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bottleneck Inspector — Linux Performance &amp; ROI Cockpit</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="pulse-dot" id="ws-dot"></span>
+      <div>
+        <h1>BOTTLENECK INSPECTOR</h1>
+        <p class="subtitle">Linux Kernel PSI · CCD Topology · NVMe Wear/WAF · Noisy-Neighbor</p>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <span class="badge" id="sampling-badge">MODE: NORMAL (1.0s)</span>
+      <span class="badge badge-muted" id="run-badge">Kein aktiver Run</span>
+      <div class="run-controls">
+        <input type="text" id="run-label-input" placeholder="Run Label (z.B. Backtest-v2)" />
+        <button id="btn-run-start" class="btn btn-primary">Run Starten</button>
+        <button id="btn-run-stop" class="btn btn-ghost" disabled>Stop</button>
+      </div>
+      <button id="btn-export-bundle" class="btn btn-accent">AI Incident Bundle</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="cockpit">Live Cockpit</button>
+    <button class="tab" data-tab="diagnoses">Diagnose-Protokoll &amp; Spans</button>
+    <button class="tab" data-tab="ssd-wear">SSD Wear, WAF &amp; TRIM</button>
+    <button class="tab" data-tab="benchmarks">Benchmarks (CDM / Cinebench)</button>
+    <button class="tab" data-tab="offenders">Offenders &amp; Parquet-Lake</button>
+    <button class="tab" data-tab="roi">Hardware-ROI &amp; A/B Diff</button>
+    <button class="tab" data-tab="isolation">Workload-Isolation (CCD)</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: LIVE COCKPIT -->
+    <section id="tab-cockpit" class="tab-panel active">
+      <div class="kpi-grid">
+        <div class="card kpi">
+          <div class="kpi-label">CPU Gesamt / Max Core</div>
+          <div class="kpi-value" id="kpi-cpu">—</div>
+          <div class="kpi-sub" id="kpi-cpu-sub">—</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">Kernel PSI (CPU / MEM / IO)</div>
+          <div class="kpi-value" id="kpi-psi">—</div>
+          <div class="kpi-sub" id="kpi-psi-sub">—</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">RAM / Page Cache / Dirty</div>
+          <div class="kpi-value" id="kpi-ram">—</div>
+          <div class="kpi-sub" id="kpi-ram-sub">—</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">NVMe IOPS / Durchsatz / QD</div>
+          <div class="kpi-value" id="kpi-disk">—</div>
+          <div class="kpi-sub" id="kpi-disk-sub">—</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">Netzwerk Ext / Loopback</div>
+          <div class="kpi-value" id="kpi-net">—</div>
+          <div class="kpi-sub" id="kpi-net-sub">—</div>
+        </div>
+        <div class="card kpi">
+          <div class="kpi-label">GPU / NPU / Power</div>
+          <div class="kpi-value" id="kpi-gpu">—</div>
+          <div class="kpi-sub" id="kpi-gpu-sub">—</div>
+        </div>
+      </div>
+
+      <div class="card roofline-card">
+        <div class="card-head">
+          <h3>Hardware-Roofline (Auslastung vs. gemessenes/physisches Maximum)</h3>
+          <span class="muted" id="roofline-meta">Live</span>
+        </div>
+        <div id="roofline-bars" class="roofline-grid"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>Live Timeline (CPU % · Max Core % · PSI IO % · Disk Latency ms)</h3>
+            <span class="muted">Letzte 120 Samples (Auto-Burst 100ms bei Spikes)</span>
+          </div>
+          <canvas id="timeline-canvas" width="760" height="220"></canvas>
+          <div class="legend">
+            <span><i class="swatch c-cpu"></i>CPU Gesamt %</span>
+            <span><i class="swatch c-core"></i>Single-Core Peak %</span>
+            <span><i class="swatch c-psi"></i>PSI IO Stall %</span>
+            <span><i class="swatch c-lat"></i>Disk Latenz (x2 ms)</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>CPU Kerne &amp; L3/CCD-Domains</h3>
+            <span class="muted" id="ccd-summary">—</span>
+          </div>
+          <div id="core-heatmap" class="core-heatmap"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>Storage &amp; PCIe-Links</h3>
+            <span class="muted">IOPS · Queue Depth · Latenz · Slot-Check</span>
+          </div>
+          <div id="storage-list" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Netzwerk-Interfaces &amp; Thermik</h3>
+            <span class="muted">Line-Rate · TCP Retransmits · hwmon</span>
+          </div>
+          <div id="network-list" class="stack"></div>
+          <div id="thermal-pills" class="pill-row"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>Workload-Gruppen (Noisy-Neighbor Monitor)</h3>
+            <span class="muted">cgroup / cmdline Klassifizierung</span>
+          </div>
+          <table class="tbl">
+            <thead>
+              <tr><th>Gruppe</th><th>Procs</th><th>CPU %</th><th>RSS</th><th>R/W MB/s</th><th>CCDs</th></tr>
+            </thead>
+            <tbody id="groups-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Top Prozesse (Live /proc)</h3>
+            <span class="muted">Zero-Spawn Collector</span>
+          </div>
+          <table class="tbl">
+            <thead>
+              <tr><th>PID</th><th>Prozess</th><th>Gruppe</th><th>CPU %</th><th>Core</th><th>RSS</th><th>R/W MB/s</th></tr>
+            </thead>
+            <tbody id="procs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: DIAGNOSES & SPANS -->
+    <section id="tab-diagnoses" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>Automatische Bottleneck-Diagnosen</h3>
+            <span class="muted">Live Regel-Engine</span>
+          </div>
+          <div id="diag-feed" class="stack"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>App-Spans (Korrelation mit Code-Phasen)</h3>
+            <span class="muted">POST /api/v1/spans/start|end</span>
+          </div>
+          <div id="spans-feed" class="stack"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: SSD WEAR & TRIM -->
+    <section id="tab-ssd-wear" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h3>NVMe Verschleiss, Write Amplification (WAF) &amp; TRIM-Audit</h3>
+          <button id="btn-smart-refresh" class="btn btn-primary">SMART Stichprobe Jetzt Auslesen</button>
+        </div>
+        <div id="smart-cards" class="grid-2"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Treiber- &amp; Firmware-Audit (BIOS · NVMe · GPU · Netzwerk)</h3>
+          <button id="btn-fw-refresh" class="btn btn-ghost">Audit Aktualisieren</button>
+        </div>
+        <div id="firmware-audit" class="stack"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3B: BENCHMARKS -->
+    <section id="tab-benchmarks" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h3>Hardware-Benchmark Suite (CrystalDiskMark-Style · Cinebench-Style · RAM STREAM · Agent-Jitter)</h3>
+          <div class="run-controls">
+            <input type="text" id="bench-path" placeholder="Zielpfad optional (Standard: ~/.local/share/...)" />
+            <button class="btn btn-primary bench-btn" data-suite="quick">Quick Suite</button>
+            <button class="btn bench-btn" data-suite="storage">CrystalDisk (NVMe)</button>
+            <button class="btn bench-btn" data-suite="cpu">Cinebench (CPU)</button>
+            <button class="btn bench-btn" data-suite="memory">RAM STREAM</button>
+            <button class="btn bench-btn" data-suite="concurrency">Agent-Jitter</button>
+            <button class="btn btn-accent bench-btn" data-suite="full">Full Suite</button>
+          </div>
+        </div>
+        <div id="bench-status" class="item-box info">Bereit. Jeder Lauf erzeugt automatisch einen getaggten Run &amp; App-Spans fuer A/B-Vergleiche.</div>
+        <div id="bench-results" class="stack" style="margin-top: 12px;"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3C: OFFENDERS & PARQUET LAKE -->
+    <section id="tab-offenders" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>Socket &amp; Open-File Drilldown (Top PIDs)</h3>
+            <button id="btn-offenders-refresh" class="btn btn-primary">Offenders Scannen</button>
+          </div>
+          <div id="offenders-list" class="stack"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Parquet-Lake &amp; Kompaktierung (zstd)</h3>
+            <button id="btn-lake-compact" class="btn btn-accent">Jetzt Komprimieren (Compact)</button>
+          </div>
+          <div id="lake-stats" class="stack"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: HARDWARE ROI & A/B DIFF -->
+    <section id="tab-roi" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h3>Hardware-ROI &amp; Kaufberater (DuckDB-Analyse)</h3>
+          <button id="btn-roi-refresh" class="btn btn-primary">Report Aktualisieren (24h)</button>
+        </div>
+        <div id="roi-content" class="stack"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>A/B Run Benchmark-Diff</h3>
+          <div class="run-diff-controls">
+            <select id="diff-run-a"></select>
+            <span>vs</span>
+            <select id="diff-run-b"></select>
+            <button id="btn-run-diff" class="btn btn-accent">Vergleichen</button>
+          </div>
+        </div>
+        <div id="diff-result"></div>
+      </div>
+    </section>
+
+    <!-- TAB 5: ISOLATION -->
+    <section id="tab-isolation" class="tab-panel">
+      <div class="card">
+        <div class="card-head">
+          <h3>Trading-Core vs. Recherche-Agenten (CCD &amp; cgroup v2 Isolation)</h3>
+          <button id="btn-iso-refresh" class="btn btn-primary">Topologie Laden</button>
+        </div>
+        <div id="isolation-content" class="stack"></div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="bundle-dialog" class="modal">
+    <div class="modal-head">
+      <h3>AI Incident Bundle (kopierfertig)</h3>
+      <button id="btn-close-modal" class="btn btn-ghost">Schliessen</button>
+    </div>
+    <pre id="bundle-preview"></pre>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
